@@ -10,6 +10,9 @@ export const config = {
   webhookVerifyToken: (process.env.WEBHOOK_VERIFY_TOKEN || '').trim(),
   // Contraseña del panel administrativo (/leads, /pedidos, /diag, /test-ai)
   adminPassword: (process.env.ADMIN_PASSWORD || '').trim(),
+  // Google Sheets (aplicación web de Apps Script) para registrar pedidos
+  sheetsWebhookUrl: (process.env.SHEETS_WEBHOOK_URL || '').trim(),
+  sheetsSecret: (process.env.SHEETS_SECRET || '').trim(),
   whatsappToken: process.env.WHATSAPP_TOKEN || '',
   whatsappPhoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID || '1331242046748065',
   businessName: process.env.BUSINESS_NAME || 'AURÉSTELA PERFUMERÍA',

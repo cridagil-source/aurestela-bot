@@ -13,6 +13,10 @@ services:
         sync: false
       - key: ADMIN_PASSWORD
         sync: false
+      - key: SHEETS_WEBHOOK_URL
+        sync: false
+      - key: SHEETS_SECRET
+        sync: false
       - key: META_APP_ID
         value: "2378713672945922"
       - key: BUSINESS_NAME

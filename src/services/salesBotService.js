@@ -229,7 +229,7 @@ async function handleRuleBasedFlow(from, text, userName, session) {
           `**Dirección Completa con nomenclatura:** ${d.direccion || ''}\n` +
           `**Método de Pago:** ${d.metodoPago || ''}`;
 
-        saveOrder(from, ficha);
+        saveOrder(from, ficha, 'Flujo de respaldo');
 
         const respuestaFinal =
           `¡Listo! He organizado la información de tu solicitud:\n\n${ficha}\n\n` +

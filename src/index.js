@@ -151,6 +151,24 @@ app.get('/pedidos', requireAdmin, (req, res) => {
   }
 });
 
+// Endpoint para probar la conexión con Google Sheets (escribe una fila de prueba)
+app.get('/test-sheets', requireAdmin, async (req, res) => {
+  const { appendOrderToSheet } = await import('./services/sheetsService.js');
+  const result = await appendOrderToSheet({
+    phone: '000000000000',
+    origen: 'PRUEBA (borrar esta fila)',
+    summary:
+      `**Fecha de compra:** ${new Date().toLocaleDateString('es-CO', { timeZone: 'America/Bogota' })}\n` +
+      '**Nombre Completo:** Cliente de Prueba\n' +
+      '**Teléfono:** 3000000000\n' +
+      '**Correo:** prueba@ejemplo.com\n' +
+      '**Producto que desea comprar el cliente:** Khamrah de Lattafa — 100 ml\n' +
+      '**Dirección Completa con nomenclatura:** Calle 1 # 2-3\n' +
+      '**Método de Pago:** Nequi'
+  });
+  res.status(result.ok ? 200 : 500).json(result);
+});
+
 // Endpoint de diagnóstico para verificar el estado de la IA y variables en Render
 app.get('/diag', requireAdmin, async (req, res) => {
   const geminiKey = (
@@ -167,6 +185,8 @@ app.get('/diag', requireAdmin, async (req, res) => {
     geminiKeyDetected: !!geminiKey,
     geminiKeyLength: geminiKey.length,
     webhookSignatureCheck: config.metaAppSecret ? 'ACTIVA' : 'DESACTIVADA (falta META_APP_SECRET)',
+    googleSheets: config.sheetsWebhookUrl && config.sheetsSecret ? 'CONFIGURADO' : 'NO CONFIGURADO (falta SHEETS_WEBHOOK_URL o SHEETS_SECRET)',
+    lastSheetsError: global.lastSheetsError || 'Ningún error registrado',
     lastAiError: global.lastAiError
       ? { error: global.lastAiError.error, message: global.lastAiError.message, timestamp: global.lastAiError.timestamp }
       : 'Ningún error registrado',

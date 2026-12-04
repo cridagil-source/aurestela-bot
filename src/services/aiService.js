@@ -266,7 +266,7 @@ export async function getSalesAiResponse({ from, text, audioBuffer, audioMimeTyp
 
       // Si la respuesta contiene la ficha completa de compra, guardarla en pedidos.json
       if (replyText.includes('Fecha de compra:') && replyText.includes('Método de Pago:')) {
-        saveOrder(from, replyText);
+        saveOrder(from, replyText, 'IA');
       }
     }
 

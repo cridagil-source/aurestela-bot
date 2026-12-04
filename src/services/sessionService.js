@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { appendOrderToSheet } from './sheetsService.js';
 
 // Almacén en memoria de conversaciones por número de teléfono
 const sessions = new Map();
@@ -47,10 +48,26 @@ export function getColombiaDate() {
   return formatter.format(new Date());
 }
 
+// Última ficha guardada por cliente, para no registrar el mismo pedido dos veces
+const lastOrderByPhone = new Map();
+
 /**
- * Guardar una ficha de pedido confirmada
+ * Guardar una ficha de pedido confirmada (archivo local + Google Sheets)
+ * @param {string} phone - WhatsApp del cliente
+ * @param {string} orderSummary - Ficha de pedido en texto
+ * @param {string} origen - 'IA' o 'Flujo de respaldo'
  */
-export function saveOrder(phone, orderSummary) {
+export function saveOrder(phone, orderSummary, origen = 'IA') {
+  const normalized = String(orderSummary || '').replace(/\*+/g, '').replace(/\s+/g, ' ').trim();
+  if (lastOrderByPhone.get(phone) === normalized) {
+    console.log(`[Pedidos] Ficha repetida para ${phone}; no se registra de nuevo.`);
+    return;
+  }
+  lastOrderByPhone.set(phone, normalized);
+
+  // Registro en Google Sheets (en segundo plano, no bloquea la respuesta al cliente)
+  appendOrderToSheet({ phone, summary: orderSummary, origen }).catch(() => {});
+
   try {
     const dataDir = path.resolve('data');
     if (!fs.existsSync(dataDir)) {
