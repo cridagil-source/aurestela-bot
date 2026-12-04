@@ -1,9 +1,24 @@
 import { GoogleGenAI } from '@google/genai';
 import { getSession, addMessageToHistory, getColombiaDate, saveOrder } from './sessionService.js';
 
-let aiClient = null;
+let cachedClient = null;
+let cachedKey = '';
 
+/**
+ * Crea (una sola vez) la conexión con Gemini usando la clave configurada.
+ * Devuelve null si no hay clave, para que el bot use el flujo de respaldo.
+ */
 function getClient() {
+  const apiKey = getApiKey();
+  if (!apiKey) return null;
+  if (!cachedClient || cachedKey !== apiKey) {
+    cachedClient = new GoogleGenAI({ apiKey });
+    cachedKey = apiKey;
+  }
+  return cachedClient;
+}
+
+function getApiKey() {
   const apiKey = (
     process.env.GEMINI_API_KEY ||
     process.env.GOOGLE_API_KEY ||
@@ -21,16 +36,7 @@ function getClient() {
     console.warn('[AI Service] ⚠️ GEMINI_API_KEY no encontrada en process.env. La IA está inactiva.');
     return null;
   }
-
-  if (!aiClient) {
-    console.log('[AI Service] 🚀 Inicializando cliente GoogleGenAI con v1beta...');
-    aiClient = new GoogleGenAI({
-      apiKey,
-      apiVersion: 'v1beta',
-      httpOptions: { apiVersion: 'v1beta' }
-    });
-  }
-  return aiClient;
+  return apiKey;
 }
 
 /**
@@ -105,6 +111,7 @@ Usa esta guía como orientación. Si la persona ya explicó qué le gusta y para
 - No inventes descuentos, existencias, duración exacta, envíos gratis, tiempos de entrega, medios de pago, cambios, garantías ni cobertura.
 - Solo afirma que Khamrah es original, porque esa característica está indicada en el catálogo. No afirmes que los otros dos perfumes son originales si esa información no se ha confirmado.
 - Presenta las notas y recomendaciones como una guía olfativa; los aromas pueden percibirse distinto en cada persona.
+- Envíos: NO afirmes que se envía a una ciudad concreta, ni tiempos, ni costos de envío. Responde que un asesor de Auréstela confirma la cobertura, el costo y el tiempo de entrega para su ciudad, y luego continúa ayudando con la elección del perfume.
 - Si preguntan algo que no aparece en el catálogo o depende de una política de la tienda, dilo con claridad y deriva la consulta a un asesor. No prometas una verificación o gestión si no puedes realizarla.
 
 ## Captura de pedidos
@@ -143,14 +150,14 @@ No inventes existencias, costos o tiempos de envío, ni confirmes el pedido o el
  * Procesa la conversación con IA de AURÉSTELA PERFUMERÍA
  */
 export async function getSalesAiResponse({ from, text, audioBuffer, audioMimeType, userName }) {
-  const client = getClient();
-  if (!client) {
-    return null;
-  }
-
-  const session = getSession(from);
-
   try {
+    const client = getClient();
+    if (!client) {
+      return null;
+    }
+
+    const session = getSession(from);
+
     // Construir el historial de mensajes formateado para Gemini
     const contents = [];
 
@@ -202,13 +209,14 @@ export async function getSalesAiResponse({ from, text, audioBuffer, audioMimeTyp
       sanitizedContents.shift();
     }
 
-    // Intentar con los modelos más estables y rápidos de Gemini en v1beta
+    // Modelos a intentar en orden. Se puede forzar uno con la variable GEMINI_MODEL.
     const modelsToTry = [
-      'gemini-2.0-flash',
-      'gemini-1.5-flash',
-      'gemini-1.5-flash-latest',
-      'gemini-1.5-pro'
-    ];
+      process.env.GEMINI_MODEL,
+      'gemini-3.5-flash-lite',
+      'gemini-3.1-flash-lite',
+      'gemini-3.5-flash',
+      'gemini-2.5-flash'
+    ].filter(Boolean);
     let replyText = '';
     let lastError = null;
 
@@ -224,7 +232,8 @@ export async function getSalesAiResponse({ from, text, audioBuffer, audioMimeTyp
           }
         });
 
-        replyText = response.text?.trim() || '';
+        // WhatsApp usa *texto* para negrita (no **texto**)
+        replyText = (response.text || '').replace(/\*\*(.+?)\*\*/g, '*$1*').trim();
         if (replyText) {
           console.log(`[Gemini AI] Respuesta generada exitosamente con ${modelName}.`);
           break;
@@ -256,7 +265,7 @@ export async function getSalesAiResponse({ from, text, audioBuffer, audioMimeTyp
       addMessageToHistory(from, 'model', replyText);
 
       // Si la respuesta contiene la ficha completa de compra, guardarla en pedidos.json
-      if (replyText.includes('**Fecha de compra:**') && replyText.includes('**Método de Pago:**')) {
+      if (replyText.includes('Fecha de compra:') && replyText.includes('Método de Pago:')) {
         saveOrder(from, replyText);
       }
     }

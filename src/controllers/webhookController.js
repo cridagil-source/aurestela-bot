@@ -10,14 +10,20 @@ export function verifyWebhook(req, res) {
   const token = req.query['hub.verify_token'];
   const challenge = req.query['hub.challenge'];
 
-  console.log(`[Webhook Verify] Recibida solicitud GET: mode="${mode}", token="${token}"`);
+  console.log(`[Webhook Verify] Recibida solicitud GET: mode="${mode}"`);
+
+  if (!config.webhookVerifyToken) {
+    console.error('❌ WEBHOOK_VERIFY_TOKEN no está configurado; no se puede verificar el webhook.');
+    return res.status(500).send('Verify token not configured');
+  }
 
   if (mode && token) {
     if (mode === 'subscribe' && token === config.webhookVerifyToken) {
       console.log('✅ Webhook verificado correctamente con Meta.');
-      return res.status(200).send(challenge);
+      // Se devuelve como texto plano para no reflejar HTML
+      return res.status(200).type('text/plain').send(String(challenge ?? ''));
     } else {
-      console.warn(`❌ Token de verificación inválido. Recibido: "${token}", Esperado: "${config.webhookVerifyToken}"`);
+      console.warn('❌ Token de verificación inválido.');
       return res.status(403).send('Token mismatch');
     }
   }

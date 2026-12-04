@@ -4,11 +4,12 @@ import path from 'path';
 import { config } from './config.js';
 import { verifyWebhook, handleWebhookEvent } from './controllers/webhookController.js';
 import { getLeads } from './services/leadService.js';
+import { requireAdmin, captureRawBody, verifyMetaSignature, escapeHtml } from './middleware/security.js';
 
 const app = express();
 
-// Middleware para procesar cuerpos JSON
-app.use(express.json());
+// Middleware para procesar cuerpos JSON (guarda el cuerpo crudo para validar la firma de Meta)
+app.use(express.json({ verify: captureRawBody }));
 
 // Servir la página web del negocio (Landing Page y Políticas)
 app.use(express.static('public'));
@@ -36,7 +37,7 @@ app.get('/', (req, res) => {
 });
 
 // Endpoint para consultar prospectos (leads) con panel visual HTML o JSON
-app.get('/leads', (req, res) => {
+app.get('/leads', requireAdmin, (req, res) => {
   const leads = getLeads();
 
   // Si pide JSON explícitamente o es petición de API
@@ -53,11 +54,11 @@ app.get('/leads', (req, res) => {
     const dateFormatted = l.lastInteraction ? new Date(l.lastInteraction).toLocaleString('es-ES') : '-';
     return `
       <tr>
-        <td><strong>${l.name || 'Sin nombre'}</strong></td>
-        <td><code>${l.phone}</code></td>
-        <td><span class="badge">${l.interest || 'General'}</span></td>
-        <td style="max-width: 250px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${l.lastMessage || '-'}</td>
-        <td>${dateFormatted}</td>
+        <td><strong>${escapeHtml(l.name || 'Sin nombre')}</strong></td>
+        <td><code>${escapeHtml(l.phone)}</code></td>
+        <td><span class="badge">${escapeHtml(l.interest || 'General')}</span></td>
+        <td style="max-width: 250px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(l.lastMessage || '-')}</td>
+        <td>${escapeHtml(dateFormatted)}</td>
         <td>
           <a class="wa-btn" href="https://wa.me/${cleanPhone}" target="_blank">
             💬 Abrir WhatsApp
@@ -137,7 +138,7 @@ app.get('/leads', (req, res) => {
 });
 
 // Endpoint para consultar pedidos capturados
-app.get('/pedidos', (req, res) => {
+app.get('/pedidos', requireAdmin, (req, res) => {
   try {
     const ordersFile = path.resolve('data/pedidos.json');
     const orders = fs.existsSync(ordersFile) ? JSON.parse(fs.readFileSync(ordersFile, 'utf-8') || '[]') : [];
@@ -151,7 +152,7 @@ app.get('/pedidos', (req, res) => {
 });
 
 // Endpoint de diagnóstico para verificar el estado de la IA y variables en Render
-app.get('/diag', async (req, res) => {
+app.get('/diag', requireAdmin, async (req, res) => {
   const geminiKey = (
     process.env.GEMINI_API_KEY ||
     process.env.GOOGLE_API_KEY ||
@@ -165,14 +166,16 @@ app.get('/diag', async (req, res) => {
     timestamp: new Date().toISOString(),
     geminiKeyDetected: !!geminiKey,
     geminiKeyLength: geminiKey.length,
-    geminiKeyPreview: geminiKey ? `${geminiKey.substring(0, 7)}...${geminiKey.slice(-4)}` : 'NINGUNA_DETECTADA',
-    lastAiError: global.lastAiError || 'Ningún error registrado',
+    webhookSignatureCheck: config.metaAppSecret ? 'ACTIVA' : 'DESACTIVADA (falta META_APP_SECRET)',
+    lastAiError: global.lastAiError
+      ? { error: global.lastAiError.error, message: global.lastAiError.message, timestamp: global.lastAiError.timestamp }
+      : 'Ningún error registrado',
     lastAiSuccess: global.lastAiSuccess || 'Ninguna respuesta exitosa aún'
   });
 });
 
 // Endpoint para probar directamente la IA desde el navegador
-app.get('/test-ai', async (req, res) => {
+app.get('/test-ai', requireAdmin, async (req, res) => {
   try {
     const { getSalesAiResponse } = await import('./services/aiService.js');
     const result = await getSalesAiResponse({
@@ -183,23 +186,26 @@ app.get('/test-ai', async (req, res) => {
     res.json({
       success: !!result,
       result: result || 'IA devolvió null',
-      lastAiError: global.lastAiError || null
+      lastAiError: global.lastAiError?.message || null
     });
   } catch (err) {
-    res.status(500).json({ error: err.message, stack: err.stack });
+    console.error('[test-ai] Error:', err);
+    res.status(500).json({ error: err.message });
   }
 });
 
 // Rutas de Webhook para WhatsApp Cloud API
 app.get(['/webhook', '/webhook/'], verifyWebhook);
-app.post(['/webhook', '/webhook/'], handleWebhookEvent);
+app.post(['/webhook', '/webhook/'], verifyMetaSignature, handleWebhookEvent);
 
 // Iniciar servidor escuchando en todas las interfaces de red (0.0.0.0)
 app.listen(config.port, '0.0.0.0', () => {
   console.log(`=================================================`);
   console.log(`🤖 WhatsApp Sales Bot está listo en puerto ${config.port}`);
   console.log(`📡 URL local del webhook: http://localhost:${config.port}/webhook`);
-  console.log(`🔑 Verify Token configurado: "${config.webhookVerifyToken}"`);
+  console.log(`🔑 Verify Token: ${config.webhookVerifyToken ? 'configurado' : '❌ FALTA WEBHOOK_VERIFY_TOKEN'}`);
+  console.log(`🛡️  Firma del webhook: ${config.metaAppSecret ? 'validación ACTIVA' : '⚠️ SIN validar (falta META_APP_SECRET)'}`);
+  console.log(`🔒 Panel admin: ${config.adminPassword ? 'protegido con contraseña' : '⚠️ bloqueado (falta ADMIN_PASSWORD)'}`);
   console.log(`=================================================`);
 
   // Auto-ping para mantener el servidor despierto 24/7 en Render (evita el "spin down" del plan gratuito)

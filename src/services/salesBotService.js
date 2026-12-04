@@ -331,6 +331,12 @@ async function handleRuleBasedFlow(from, text, userName, session) {
   }
 
   // Respuesta por defecto con el tono cálido de Auréstela
-  const defaultMsg = 'Con mucho gusto te oriento. ¿Buscas una fragancia fresca y versátil para el día, o prefieres algo más dulce e intenso para la noche?';
-  await sendTextMessage(from, defaultMsg);
+  const defaultMsg = 'Con mucho gusto te oriento. En *Auréstela Perfumería* distribuimos perfumes de casas como Lattafa y Armaf. ' +
+    'Puedes ver nuestras fragancias, hacer un pedido o hablar con un asesor para resolver cualquier inquietud. ' +
+    '¿Buscas algo fresco para el día o algo dulce e intenso para la noche?';
+  await sendButtonMessage(from, defaultMsg, [
+    { id: 'btn_catalog', title: 'Ver Fragancias 🌸' },
+    { id: 'btn_buy', title: 'Hacer un Pedido 🛒' },
+    { id: 'btn_advisor', title: 'Hablar con Asesor 👤' }
+  ]);
 }
