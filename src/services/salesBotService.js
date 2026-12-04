@@ -1,7 +1,7 @@
 import { sendTextMessage, sendButtonMessage, sendListMessage } from './whatsappService.js';
 import { saveLead } from './leadService.js';
-import { getSalesAiResponse } from './aiService.js';
-import { getSession, getColombiaDate, saveOrder } from './sessionService.js';
+import { getSalesAiResponse, isAiConfigured } from './aiService.js';
+import { getSession, getColombiaDate, saveOrder, addMessageToHistory } from './sessionService.js';
 import { config } from '../config.js';
 
 // Catálogo oficial de Auréstela Perfumería
@@ -63,41 +63,58 @@ const ORDER_STEPS = [
 /**
  * Procesa cada mensaje recibido y responde según las directrices de Auréstela Perfumería
  */
+// Nombres legibles de los botones (para el historial de la IA y la hoja de prospectos)
+const BUTTON_LABELS = {
+  btn_catalog: 'Ver fragancias',
+  btn_buy: 'Hacer un pedido',
+  btn_advisor: 'Hablar con un asesor'
+};
+
+function describeSelection(selectedId, fallbackTitle) {
+  const product = CATALOG.find((p) => p.id === selectedId);
+  if (product) return product.fullName;
+  return BUTTON_LABELS[selectedId] || fallbackTitle || selectedId;
+}
+
 export async function handleIncomingSalesMessage({
   from,
   text,
   interactiveType,
   interactiveId,
   userName,
-  audioBuffer,
-  audioMimeType
+  mediaBuffer,
+  mediaMimeType,
+  mediaKind
 }) {
   const cleanText = (text || '').trim();
   const session = getSession(from);
+  const mediaLabel = mediaKind === 'image' ? 'Imagen' : mediaKind === 'audio' ? 'Nota de voz' : '';
+  const selectionLabel = interactiveId ? describeSelection(interactiveId, cleanText) : '';
 
-  console.log(`[Auréstela] Mensaje de ${from} (${userName || 'Cliente'}): "${cleanText || interactiveId || (audioBuffer ? 'Audio' : '')}"`);
+  console.log(`[Auréstela] Mensaje de ${from} (${userName || 'Cliente'}): "${selectionLabel || cleanText || mediaLabel}"`);
 
-  // Guardar en CRM de prospectos
+  // Guardar en CRM de prospectos (archivo local + Google Sheets)
+  const product = CATALOG.find((p) => p.id === interactiveId);
   saveLead({
     phone: from,
     name: userName,
-    interest: interactiveId || cleanText || (audioBuffer ? 'Audio de consulta' : ''),
-    message: cleanText || interactiveId || (audioBuffer ? 'Nota de voz' : '')
+    interest: product ? product.fullName : '',
+    message: selectionLabel ? `[Botón] ${selectionLabel}` : (cleanText || mediaLabel)
   });
 
   // 1. Manejo de clics en botones interactivos
   if (interactiveId) {
-    await handleInteractiveSelection(from, interactiveId, userName);
+    await handleInteractiveSelection(from, interactiveId, userName, selectionLabel);
     return;
   }
 
   // 2. Si la IA de Gemini está habilitada, la usamos prioritariamente con el prompt oficial
-  console.log(`[SalesBot] Procesando mensaje de ${from}: "${cleanText}"`);
   const aiResponse = await getSalesAiResponse({
     from,
     text: cleanText,
-    audioBuffer,
-    audioMimeType,
+    mediaBuffer,
+    mediaMimeType,
+    mediaKind,
     userName
   });
 
@@ -107,31 +124,58 @@ export async function handleIncomingSalesMessage({
     return;
   }
 
+  if (mediaKind && !cleanText) {
+    // Sin IA no podemos entender audios ni imágenes
+    await sendTextMessage(from, mediaKind === 'image'
+      ? 'Gracias por la imagen 🙏. En este momento no puedo verla; ¿me cuentas por escrito qué perfume buscas?'
+      : 'Gracias por tu nota de voz 🙏. En este momento no puedo escucharla; ¿me lo podrías escribir?');
+    return;
+  }
+
   console.log(`[SalesBot] ℹ️ Usando flujo de respaldo para ${from}`);
   // 3. Fallback inteligente si no hay API Key de IA configurada
   await handleRuleBasedFlow(from, cleanText, userName, session);
 }
 
 /**
- * Manejo de botones y catálogo interactivo
+ * Manejo de botones y catálogo interactivo.
+ * Cada selección se registra en el historial para que la IA sepa qué eligió el cliente.
  */
-async function handleInteractiveSelection(to, selectedId, userName) {
+async function handleInteractiveSelection(to, selectedId, userName, selectionLabel) {
   const session = getSession(to);
+  addMessageToHistory(to, 'user', `[El cliente seleccionó: ${selectionLabel}]`);
 
   if (selectedId === 'btn_catalog') {
+    session.lastSelectedProduct = null;
     await sendFragranceCatalog(to);
+    addMessageToHistory(to, 'model', '[Se mostró el catálogo de fragancias con sus precios]');
     return;
   }
 
   if (selectedId === 'btn_advisor') {
     await sendHumanAdvisorContact(to);
+    addMessageToHistory(to, 'model', '[Se informó que un asesor revisará la conversación]');
     return;
   }
 
   if (selectedId === 'btn_buy') {
+    const product = session.lastSelectedProduct;
+    // Con IA disponible, la IA conduce la captura del pedido (ya sabe qué perfume eligió)
+    if (isAiConfigured()) {
+      const aiResponse = await getSalesAiResponse({
+        from: to,
+        text: product ? `Quiero hacer el pedido de ${product.fullName}.` : 'Quiero hacer un pedido.',
+        userName
+      });
+      if (aiResponse) {
+        await sendTextMessage(to, aiResponse);
+        return;
+      }
+    }
+    // Respaldo sin IA: captura paso a paso
     session.isCapturingOrder = true;
     session.orderStep = 0;
-    session.orderData = {};
+    session.orderData = product ? { producto: product.fullName } : {};
     await sendTextMessage(to, ORDER_STEPS[0].prompt);
     return;
   }
@@ -139,12 +183,14 @@ async function handleInteractiveSelection(to, selectedId, userName) {
   // Si seleccionó una fragancia del catálogo
   const product = CATALOG.find((p) => p.id === selectedId);
   if (product) {
+    session.lastSelectedProduct = product;
     const buttons = [
       { id: 'btn_buy', title: 'Quiero pedirlo 🛒' },
       { id: 'btn_catalog', title: 'Ver otras fragancias' },
       { id: 'btn_advisor', title: 'Hablar con Asesor' }
     ];
     await sendButtonMessage(to, `${product.details}\n\n¿Te gustaría que te ayude a pedirlo?`, buttons);
+    addMessageToHistory(to, 'model', `Te muestro los detalles de ${product.fullName} (${product.price}). ¿Te gustaría que te ayude a pedirlo?`);
     return;
   }
 
@@ -155,7 +201,7 @@ async function handleInteractiveSelection(to, selectedId, userName) {
  * Saludo oficial de Auréstela Perfumería
  */
 async function sendWelcomeGreeting(to) {
-  const greeting = '¡Hola! Bienvenido/a a *Auréstela Perfumería*. Con mucho gusto te ayudo a elegir. ¿Buscas algo para el día a día o para una ocasión especial?';
+  const greeting = '¡Hola! Te damos la bienvenida a *Auréstela Perfumería*. Con mucho gusto te ayudo a elegir. ¿Buscas algo para el día a día o para una ocasión especial?';
   const buttons = [
     { id: 'btn_catalog', title: 'Ver Fragancias 🌸' },
     { id: 'btn_buy', title: 'Hacer un Pedido 🛒' },
@@ -208,7 +254,11 @@ async function handleRuleBasedFlow(from, text, userName, session) {
 
     if (currentStep) {
       session.orderData[currentStep.field] = text;
-      const nextStepIndex = stepIndex + 1;
+      // Saltar los datos que ya tenemos (p. ej. el producto elegido en el catálogo)
+      let nextStepIndex = stepIndex + 1;
+      while (nextStepIndex < ORDER_STEPS.length && session.orderData[ORDER_STEPS[nextStepIndex].field]) {
+        nextStepIndex++;
+      }
 
       if (nextStepIndex < ORDER_STEPS.length) {
         session.orderStep = nextStepIndex;
@@ -231,8 +281,9 @@ async function handleRuleBasedFlow(from, text, userName, session) {
 
         saveOrder(from, ficha, 'Flujo de respaldo');
 
+        // WhatsApp usa *texto* para negrita (no **texto**)
         const respuestaFinal =
-          `¡Listo! He organizado la información de tu solicitud:\n\n${ficha}\n\n` +
+          `¡Listo! He organizado la información de tu solicitud:\n\n${ficha.replace(/\*\*/g, '*')}\n\n` +
           `Un asesor de Auréstela Perfumería recibirá y validará tus datos para confirmar el pedido. ¡Muchas gracias por tu compra! ✨`;
 
         await sendTextMessage(from, respuestaFinal);
@@ -307,7 +358,7 @@ async function handleRuleBasedFlow(from, text, userName, session) {
 
   // Preguntas sobre originalidad y garantía
   if (lower.includes('original') || lower.includes('copia') || lower.includes('replica') || lower.includes('réplica') || lower.includes('calidad') || lower.includes('garantia') || lower.includes('garantía')) {
-    const msg = '¡Claro que sí! En *Auréstela Perfumería* distribuimos perfumes de casas reconocidas internacionalmente como Lattafa y Armaf. Por ejemplo, nuestro *Khamrah de Lattafa ($155.000 COP)* es una fragancia 100% original con una fijación y estela espectaculares. ¿Te gustaría conocer los detalles de alguna en específico?';
+    const msg = 'Con mucho gusto te cuento. En *Auréstela Perfumería* distribuimos perfumes de casas como Lattafa y Armaf. Nuestro *Khamrah de Lattafa ($155.000 COP)* es original. Para cualquier detalle sobre garantías o cambios, un asesor de Auréstela te puede orientar. ¿Te gustaría conocer alguna fragancia en específico?';
     await sendTextMessage(from, msg);
     return;
   }
@@ -325,7 +376,7 @@ async function handleRuleBasedFlow(from, text, userName, session) {
 
   // Preguntas sobre métodos de pago
   if (lower.includes('pago') || lower.includes('pagar') || lower.includes('metodo') || lower.includes('método') || lower.includes('nequi') || lower.includes('daviplata') || lower.includes('transferencia') || lower.includes('efectivo')) {
-    const msg = 'Manejamos métodos de pago muy cómodos y seguros: *Transferencia bancaria, Efectivo, Nequi y Daviplata*. Una vez que nos indiques qué fragancia deseas, un asesor valida tus datos para coordinar el despacho. ¿Te gustaría realizar tu pedido?';
+    const msg = 'Manejamos estos métodos de pago: *Transferencia bancaria, Efectivo, Nequi y Daviplata*. Una vez que nos indiques qué fragancia deseas, un asesor valida tus datos para coordinar el despacho. ¿Te gustaría realizar tu pedido?';
     await sendTextMessage(from, msg);
     return;
   }

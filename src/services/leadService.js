@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { upsertLeadInSheet } from './sheetsService.js';
 
 const dataDir = path.resolve('data');
 const leadsFilePath = path.join(dataDir, 'leads.json');
@@ -32,6 +33,9 @@ export function getLeads() {
  * Guardar o actualizar la información de un prospecto comercial
  */
 export function saveLead({ phone, name, interest, message }) {
+  // Copia permanente en Google Sheets (en segundo plano, no retrasa la respuesta)
+  upsertLeadInSheet({ phone, name, interest, message }).catch(() => {});
+
   try {
     ensureStorage();
     const leads = getLeads();

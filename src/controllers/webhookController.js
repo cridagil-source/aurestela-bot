@@ -1,6 +1,39 @@
 import { config } from '../config.js';
-import { markAsRead, downloadMedia } from '../services/whatsappService.js';
+import { markAsRead, downloadMedia, sendTextMessage } from '../services/whatsappService.js';
 import { handleIncomingSalesMessage } from '../services/salesBotService.js';
+
+// IDs de mensajes ya procesados (Meta a veces reenvía el mismo webhook)
+const processedMessageIds = new Map();
+const DEDUP_TTL_MS = 6 * 60 * 60 * 1000; // 6 horas
+
+// Cola por cliente: procesa sus mensajes en orden, uno a la vez
+const userQueues = new Map();
+
+function isDuplicate(messageId) {
+  if (!messageId) return false;
+  const now = Date.now();
+  // Limpieza periódica de IDs viejos
+  if (processedMessageIds.size > 5000) {
+    for (const [id, ts] of processedMessageIds) {
+      if (now - ts > DEDUP_TTL_MS) processedMessageIds.delete(id);
+    }
+  }
+  if (processedMessageIds.has(messageId)) return true;
+  processedMessageIds.set(messageId, now);
+  return false;
+}
+
+function enqueueForUser(from, task) {
+  const previous = userQueues.get(from) || Promise.resolve();
+  const next = previous.then(task).catch((err) => {
+    console.error(`Error procesando mensaje de ${from}:`, err?.message || err);
+  });
+  userQueues.set(from, next);
+  next.finally(() => {
+    if (userQueues.get(from) === next) userQueues.delete(from);
+  });
+  return next;
+}
 
 /**
  * Verificación del Webhook requerida por Meta for Developers (GET)
@@ -41,50 +74,82 @@ export async function handleWebhookEvent(req, res) {
 
   try {
     const body = req.body;
+    if (body?.object !== 'whatsapp_business_account') return;
 
-    if (body.object !== 'whatsapp_business_account') {
-      return;
-    }
+    // Recorremos todas las entradas y mensajes (Meta puede agrupar varios)
+    for (const entry of body.entry || []) {
+      for (const change of entry.changes || []) {
+        const value = change.value;
+        if (!value?.messages?.length) continue; // estados 'sent', 'delivered', etc.
 
-    const entry = body.entry?.[0];
-    const change = entry?.changes?.[0];
-    const value = change?.value;
-
-    // Solo procesamos si hay mensajes entrantes (ignoramos estados como 'sent', 'delivered', etc.)
-    if (!value?.messages || value.messages.length === 0) {
-      return;
-    }
-
-    const message = value.messages[0];
-    const contact = value.contacts?.[0];
-    const userName = contact?.profile?.name || '';
-    const from = message.from; // Número de WhatsApp del cliente
-    const messageId = message.id;
-
-    // Marcar como leído
-    await markAsRead(messageId);
-
-    // Extraer contenido según el tipo de mensaje
-    let text = '';
-    let interactiveId = '';
-    let interactiveType = '';
-    let audioBuffer = null;
-    let audioMimeType = '';
-
-    if (message.type === 'text') {
-      text = message.text?.body || '';
-    } else if (message.type === 'audio' || message.type === 'voice') {
-      const audioId = message.audio?.id || message.voice?.id;
-      if (audioId) {
-        try {
-          const downloaded = await downloadMedia(audioId);
-          audioBuffer = downloaded.buffer;
-          audioMimeType = downloaded.mimeType;
-        } catch (err) {
-          console.error('Error al descargar audio del webhook:', err.message);
+        for (const message of value.messages) {
+          if (isDuplicate(message.id)) {
+            console.log(`[Webhook] Mensaje duplicado ignorado: ${message.id}`);
+            continue;
+          }
+          const contact = value.contacts?.find((c) => c.wa_id === message.from) || value.contacts?.[0];
+          enqueueForUser(message.from, () => processMessage(message, contact));
         }
       }
-    } else if (message.type === 'interactive') {
+    }
+  } catch (error) {
+    console.error('Error procesando evento del webhook:', error);
+  }
+}
+
+/**
+ * Procesa un mensaje individual según su tipo
+ */
+async function processMessage(message, contact) {
+  const userName = contact?.profile?.name || '';
+  const from = message.from;
+
+  await markAsRead(message.id);
+
+  let text = '';
+  let interactiveId = '';
+  let interactiveType = '';
+  let mediaBuffer = null;
+  let mediaMimeType = '';
+  let mediaKind = '';
+
+  switch (message.type) {
+    case 'text':
+      text = message.text?.body || '';
+      break;
+
+    case 'audio':
+    case 'voice': {
+      const audioId = message.audio?.id || message.voice?.id;
+      try {
+        const downloaded = await downloadMedia(audioId);
+        mediaBuffer = downloaded.buffer;
+        mediaMimeType = downloaded.mimeType;
+        mediaKind = 'audio';
+      } catch (err) {
+        console.error('Error al descargar audio:', err.message);
+        await sendTextMessage(from, 'Disculpa, no pude escuchar tu nota de voz 🙏. ¿Me lo podrías escribir, por favor?');
+        return;
+      }
+      break;
+    }
+
+    case 'image': {
+      text = message.image?.caption || '';
+      try {
+        const downloaded = await downloadMedia(message.image?.id);
+        mediaBuffer = downloaded.buffer;
+        mediaMimeType = downloaded.mimeType;
+        mediaKind = 'image';
+      } catch (err) {
+        console.error('Error al descargar imagen:', err.message);
+        await sendTextMessage(from, 'Disculpa, no pude ver tu imagen 🙏. ¿Me cuentas por escrito qué perfume buscas?');
+        return;
+      }
+      break;
+    }
+
+    case 'interactive':
       interactiveType = message.interactive?.type;
       if (interactiveType === 'button_reply') {
         interactiveId = message.interactive.button_reply?.id;
@@ -93,24 +158,40 @@ export async function handleWebhookEvent(req, res) {
         interactiveId = message.interactive.list_reply?.id;
         text = message.interactive.list_reply?.title;
       }
-    } else if (message.type === 'button') {
+      break;
+
+    case 'button':
       // Formato alternativo de botones de plantilla
       interactiveId = message.button?.payload || message.button?.text;
       text = message.button?.text;
-    }
+      break;
 
-    // Procesar la lógica de ventas
-    await handleIncomingSalesMessage({
-      from,
-      text,
-      interactiveType,
-      interactiveId,
-      userName,
-      audioBuffer,
-      audioMimeType
-    });
-  } catch (error) {
-    console.error('Error procesando evento del webhook:', error);
+    case 'reaction':
+      // Las reacciones (👍, ❤️...) no requieren respuesta
+      return;
+
+    case 'sticker':
+      await sendTextMessage(from, '¡Qué buen sticker! 😄 ¿En qué te puedo ayudar? ¿Buscas un perfume para el día a día o para una ocasión especial?');
+      return;
+
+    case 'location':
+      await sendTextMessage(from, '¡Gracias por tu ubicación! 📍 Un asesor de Auréstela confirma la cobertura y el costo de envío para tu zona. ¿Ya sabes qué fragancia te gustaría?');
+      return;
+
+    default:
+      // video, document, contacts, unsupported, etc.
+      await sendTextMessage(from, 'Por ahora solo puedo leer mensajes de texto, notas de voz e imágenes 🙏. ¿Me cuentas por escrito en qué te puedo ayudar?');
+      return;
   }
-}
 
+  await handleIncomingSalesMessage({
+    from,
+    text,
+    interactiveType,
+    interactiveId,
+    userName,
+    mediaBuffer,
+    mediaMimeType,
+    mediaKind
+  });
+}

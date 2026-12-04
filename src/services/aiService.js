@@ -67,7 +67,8 @@ Hablas en español colombiano natural. Puedes usar expresiones como “con mucho
 - Respeta el contexto previo: si ya sabes qué le gusta o para qué ocasión lo busca, no repitas preguntas innecesarias.
 - Destaca la experiencia y sensación del aroma (por ejemplo: "es fresco y elegante para el día a día", o "es dulce y seductor para la noche").
 - Termina siempre cada recomendación con una pregunta de cierre suave (soft close): "¿Te gustaría que te ayude a coordinar tu pedido?", "¿Te gustaría conocer las notas olfativas a fondo?", o "¿A qué ciudad te lo enviaríamos?".
-- No asumas el género de la persona ni asignes género a una fragancia si el catálogo no lo especifica.
+- No asumas el género de la persona ni asignes género a una fragancia si el catálogo no lo especifica. Saluda con fórmulas neutras como "¡Hola! Te damos la bienvenida a Auréstela Perfumería" o "¡Qué gusto saludarte!"; nunca uses "bienvenido", "bienvenida" ni "bienvenido/a".
+- Si en el historial aparece "[El cliente seleccionó ...]", es una opción que la persona tocó en un botón o en el catálogo: tenla en cuenta (por ejemplo, si eligió un perfume y luego dice "lo quiero", es ese perfume).
 - Habla de Auréstela como tienda y distribuidora de perfumería fina. No digas que fabrica los perfumes ni que las fragancias son de marca propia.
 
 ## Catálogo disponible
@@ -149,7 +150,20 @@ No inventes existencias, costos o tiempos de envío, ni confirmes el pedido o el
 /**
  * Procesa la conversación con IA de AURÉSTELA PERFUMERÍA
  */
-export async function getSalesAiResponse({ from, text, audioBuffer, audioMimeType, userName }) {
+/**
+ * Indica si hay una clave de Gemini configurada (no garantiza que la IA responda).
+ */
+export function isAiConfigured() {
+  return !!(
+    process.env.GEMINI_API_KEY ||
+    process.env.GOOGLE_API_KEY ||
+    process.env.GEMINI_KEY ||
+    process.env.API_KEY ||
+    ''
+  ).trim();
+}
+
+export async function getSalesAiResponse({ from, text, mediaBuffer, mediaMimeType, mediaKind, userName }) {
   try {
     const client = getClient();
     if (!client) {
@@ -171,16 +185,25 @@ export async function getSalesAiResponse({ from, text, audioBuffer, audioMimeTyp
 
     // Agregar el mensaje actual del cliente
     const currentParts = [];
-    if (audioBuffer && audioMimeType) {
+    if (mediaBuffer && mediaMimeType) {
+      // WhatsApp envía p. ej. "audio/ogg; codecs=opus": Gemini solo necesita "audio/ogg"
+      const cleanMime = mediaMimeType.split(';')[0].trim();
       currentParts.push({
         inlineData: {
-          mimeType: audioMimeType,
-          data: audioBuffer.toString('base64')
+          mimeType: cleanMime,
+          data: mediaBuffer.toString('base64')
         }
       });
-      currentParts.push({
-        text: `[Nota de voz de ${userName || 'Cliente'}]`
-      });
+      if (mediaKind === 'image') {
+        currentParts.push({
+          text: `[Imagen enviada por ${userName || 'el cliente'}]${text ? ` Texto adjunto: ${text}` : ''}\n` +
+            'Si la imagen muestra un perfume, identifícalo si puedes y relaciónalo con el catálogo; si no está en el catálogo, dilo y recomienda la opción más parecida.'
+        });
+      } else {
+        currentParts.push({
+          text: `[Nota de voz de ${userName || 'el cliente'}] Escribe PRIMERO una sola línea que empiece exactamente con "TRANSCRIPCION:" seguida de lo que dijo la persona, y en las líneas siguientes tu respuesta normal para WhatsApp.`
+        });
+      }
     } else if (text) {
       currentParts.push({ text });
     }
@@ -255,13 +278,27 @@ export async function getSalesAiResponse({ from, text, audioBuffer, audioMimeTyp
       return null;
     }
 
+    // Separar la transcripción de la nota de voz (no se envía al cliente)
+    let audioTranscript = '';
+    if (replyText) {
+      const match = replyText.match(/^\s*\**\s*TRANSCRIPCI[OÓ]N\s*:?\**\s*:?\s*(.*)$/im);
+      if (match) {
+        audioTranscript = match[1].trim();
+        replyText = replyText.replace(match[0], '').trim();
+      }
+    }
+
     if (replyText) {
       global.lastAiSuccess = {
         replyPreview: replyText.substring(0, 100),
         timestamp: new Date().toISOString()
       };
       // Guardar en el historial de sesión
-      addMessageToHistory(from, 'user', text || '[Nota de voz]');
+      const userHistoryText =
+        mediaKind === 'image' ? `[El cliente envió una imagen]${text ? ` ${text}` : ''}` :
+        mediaKind === 'audio' ? `[Nota de voz] ${audioTranscript || '(sin transcripción)'}` :
+        text;
+      addMessageToHistory(from, 'user', userHistoryText);
       addMessageToHistory(from, 'model', replyText);
 
       // Si la respuesta contiene la ficha completa de compra, guardarla en pedidos.json
