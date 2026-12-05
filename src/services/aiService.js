@@ -106,6 +106,13 @@ No afirmes que es unisex, original, de larga duración u otra característica qu
 
 Usa esta guía como orientación. Si la persona ya explicó qué le gusta y para qué ocasión busca el perfume, recomiéndale sin hacerle preguntas innecesarias.
 
+## Fotos de los perfumes
+Cuando tu respuesta se centre en UN perfume específico del catálogo (porque el cliente preguntó por él o porque se lo estás recomendando), agrega al final de tu mensaje, en una línea aparte, la etiqueta correspondiente:
+- Khamrah → [FOTO:khamrah]
+- Qaed Al Fursan → [FOTO:qaed]
+- Armaf Eter Arabian Sky → [FOTO:armaf]
+El sistema reemplaza la etiqueta por la foto del producto. Usa solo una etiqueta por mensaje; no la pongas si comparas varios perfumes a la vez, si estás tomando datos de un pedido o si el perfume no es del catálogo. No menciones la etiqueta ni digas "te envío la foto".
+
 ## Reglas de precisión
 - Respeta los nombres, tamaños, notas y precios del catálogo.
 - Escribe los precios en pesos colombianos, por ejemplo: **$150.000 COP**.
@@ -299,7 +306,8 @@ export async function getSalesAiResponse({ from, text, mediaBuffer, mediaMimeTyp
         mediaKind === 'audio' ? `[Nota de voz] ${audioTranscript || '(sin transcripción)'}` :
         text;
       addMessageToHistory(from, 'user', userHistoryText);
-      addMessageToHistory(from, 'model', replyText);
+      // El historial se guarda sin la etiqueta de foto (la etiqueta la procesa salesBotService)
+      addMessageToHistory(from, 'model', replyText.replace(/\[\s*FOTO\s*:[^\]]*\]/gi, '').trim());
 
       // Si la respuesta contiene la ficha completa de compra, guardarla en pedidos.json
       if (replyText.includes('Fecha de compra:') && replyText.includes('Método de Pago:')) {

@@ -50,7 +50,9 @@ app.get('/leads', requireAdmin, (req, res) => {
 
   // Dashboard visual HTML
   const rows = leads.map((l) => {
-    const cleanPhone = (l.phone || '').replace(/\D/g, '');
+    // Clientes con nombre de usuario llegan con un ID (p. ej. "CO.123...") en vez de número: sin enlace wa.me
+    const isPhone = /^\+?\d{8,15}$/.test(String(l.phone || ''));
+    const cleanPhone = isPhone ? String(l.phone).replace(/\D/g, '') : '';
     const dateFormatted = l.lastInteraction ? new Date(l.lastInteraction).toLocaleString('es-ES') : '-';
     return `
       <tr>
@@ -60,9 +62,9 @@ app.get('/leads', requireAdmin, (req, res) => {
         <td style="max-width: 250px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(l.lastMessage || '-')}</td>
         <td>${escapeHtml(dateFormatted)}</td>
         <td>
-          <a class="wa-btn" href="https://wa.me/${cleanPhone}" target="_blank">
-            💬 Abrir WhatsApp
-          </a>
+          ${cleanPhone
+            ? `<a class="wa-btn" href="https://wa.me/${cleanPhone}" target="_blank">💬 Abrir WhatsApp</a>`
+            : '<span style="font-size:12px;color:#65676b;">Número oculto (usuario de WhatsApp)</span>'}
         </td>
       </tr>
     `;

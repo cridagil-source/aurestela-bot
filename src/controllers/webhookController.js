@@ -87,8 +87,24 @@ export async function handleWebhookEvent(req, res) {
             console.log(`[Webhook] Mensaje duplicado ignorado: ${message.id}`);
             continue;
           }
-          const contact = value.contacts?.find((c) => c.wa_id === message.from) || value.contacts?.[0];
-          enqueueForUser(message.from, () => processMessage(message, contact));
+          const contact =
+            value.contacts?.find((c) =>
+              (message.from && c.wa_id === message.from) ||
+              (message.from_user_id && c.user_id === message.from_user_id)
+            ) || value.contacts?.[0];
+
+          // Identificador del cliente: su número si Meta lo envía; si el cliente usa
+          // nombre de usuario y Meta oculta el número, su ID de usuario (BSUID).
+          const customerId = message.from || contact?.wa_id || message.from_user_id || contact?.user_id;
+          if (!customerId) {
+            console.error('[Webhook] ❌ Mensaje sin identificador de cliente. Campos recibidos:',
+              JSON.stringify({ message: Object.keys(message), contact: contact ? Object.keys(contact) : null }));
+            continue;
+          }
+          if (!message.from) {
+            console.log(`[Webhook] Cliente sin número visible (usa nombre de usuario${contact?.profile?.username ? ` @${contact.profile.username}` : ''}); se responde por su ID ${customerId}`);
+          }
+          enqueueForUser(customerId, () => processMessage({ ...message, from: customerId }, contact));
         }
       }
     }
@@ -101,7 +117,7 @@ export async function handleWebhookEvent(req, res) {
  * Procesa un mensaje individual según su tipo
  */
 async function processMessage(message, contact) {
-  const userName = contact?.profile?.name || '';
+  const userName = contact?.profile?.name || (contact?.profile?.username ? `@${contact.profile.username}` : '');
   const from = message.from;
 
   await markAsRead(message.id);

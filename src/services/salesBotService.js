@@ -1,4 +1,5 @@
-import { sendTextMessage, sendButtonMessage, sendListMessage } from './whatsappService.js';
+import { sendTextMessage, sendButtonMessage, sendListMessage, sendImageMessage } from './whatsappService.js';
+import { getProductPhotoUrl, extractPhotoTag } from './productPhotoService.js';
 import { saveLead } from './leadService.js';
 import { getSalesAiResponse, isAiConfigured } from './aiService.js';
 import { getSession, getColombiaDate, saveOrder, addMessageToHistory } from './sessionService.js';
@@ -70,6 +71,72 @@ const BUTTON_LABELS = {
   btn_advisor: 'Hablar con un asesor'
 };
 
+/**
+ * Envía la respuesta de la IA. Si trae la etiqueta [FOTO:...] y ese perfume aún no se le
+ * mostró al cliente en esta conversación, envía la foto con el texto al pie.
+ */
+async function sendAiReply(to, reply) {
+  const { text, productId } = extractPhotoTag(reply);
+  const session = getSession(to);
+  session.sentPhotos = session.sentPhotos || new Set();
+
+  const photoUrl = productId && !session.sentPhotos.has(productId) ? getProductPhotoUrl(productId) : '';
+  if (photoUrl) {
+    try {
+      if (text.length <= 1024) {
+        await sendImageMessage(to, photoUrl, text);
+      } else {
+        await sendImageMessage(to, photoUrl);
+        await sendTextMessage(to, text);
+      }
+      session.sentPhotos.add(productId);
+      return;
+    } catch (err) {
+      console.warn(`[Fotos] No se pudo enviar la foto de ${productId}; se envía solo el texto.`);
+    }
+  }
+  if (text) await sendTextMessage(to, text);
+}
+
+/**
+ * Envía la ficha de un producto con su foto (si existe) y botones de acción.
+ */
+async function sendProductCard(to, product) {
+  const session = getSession(to);
+  session.lastSelectedProduct = product;
+  session.sentPhotos = session.sentPhotos || new Set();
+
+  const buttons = [
+    { id: 'btn_buy', title: 'Quiero pedirlo 🛒' },
+    { id: 'btn_catalog', title: 'Ver otras fragancias' },
+    { id: 'btn_advisor', title: 'Hablar con Asesor' }
+  ];
+  const body = `${product.details}\n\n¿Te gustaría que te ayude a pedirlo?`;
+  const photoUrl = getProductPhotoUrl(product.id);
+
+  try {
+    await sendButtonMessage(to, body, buttons, photoUrl);
+    if (photoUrl) session.sentPhotos.add(product.id);
+  } catch (err) {
+    if (!photoUrl) throw err;
+    console.warn(`[Fotos] Falló el envío con foto de ${product.id}; se reintenta sin foto.`);
+    await sendButtonMessage(to, body, buttons);
+  }
+  addMessageToHistory(to, 'model', `Te muestro los detalles de ${product.fullName} (${product.price}). ¿Te gustaría que te ayude a pedirlo?`);
+}
+
+// Palabras que identifican cada perfume en el flujo de respaldo (sin IA)
+const PRODUCT_KEYWORDS = {
+  prod_khamrah: ['khamrah', 'kamrah', 'khamra'],
+  prod_qaed: ['qaed', 'fursan', 'qaed al fursan'],
+  prod_armaf: ['armaf', 'eter', 'arabian sky']
+};
+
+function findMentionedProduct(lowerText) {
+  const matches = CATALOG.filter((p) => (PRODUCT_KEYWORDS[p.id] || []).some((k) => lowerText.includes(k)));
+  return matches.length === 1 ? matches[0] : null;
+}
+
 function describeSelection(selectedId, fallbackTitle) {
   const product = CATALOG.find((p) => p.id === selectedId);
   if (product) return product.fullName;
@@ -120,7 +187,7 @@ export async function handleIncomingSalesMessage({
 
   if (aiResponse) {
     console.log(`[SalesBot] ✅ Respuesta generada por Gemini para ${from}`);
-    await sendTextMessage(from, aiResponse);
+    await sendAiReply(from, aiResponse);
     return;
   }
 
@@ -168,7 +235,7 @@ async function handleInteractiveSelection(to, selectedId, userName, selectionLab
         userName
       });
       if (aiResponse) {
-        await sendTextMessage(to, aiResponse);
+        await sendAiReply(to, aiResponse);
         return;
       }
     }
@@ -183,14 +250,7 @@ async function handleInteractiveSelection(to, selectedId, userName, selectionLab
   // Si seleccionó una fragancia del catálogo
   const product = CATALOG.find((p) => p.id === selectedId);
   if (product) {
-    session.lastSelectedProduct = product;
-    const buttons = [
-      { id: 'btn_buy', title: 'Quiero pedirlo 🛒' },
-      { id: 'btn_catalog', title: 'Ver otras fragancias' },
-      { id: 'btn_advisor', title: 'Hablar con Asesor' }
-    ];
-    await sendButtonMessage(to, `${product.details}\n\n¿Te gustaría que te ayude a pedirlo?`, buttons);
-    addMessageToHistory(to, 'model', `Te muestro los detalles de ${product.fullName} (${product.price}). ¿Te gustaría que te ayude a pedirlo?`);
+    await sendProductCard(to, product);
     return;
   }
 
@@ -306,6 +366,13 @@ async function handleRuleBasedFlow(from, text, userName, session) {
     session.orderStep = 0;
     session.orderData = {};
     await sendTextMessage(from, ORDER_STEPS[0].prompt);
+    return;
+  }
+
+  // Pregunta por un perfume específico: ficha con foto y botones
+  const mentioned = findMentionedProduct(lower);
+  if (mentioned) {
+    await sendProductCard(from, mentioned);
     return;
   }
 
